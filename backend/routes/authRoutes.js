@@ -53,6 +53,7 @@ router.post("/account-deletion/confirm", protect, authLimiter, confirmOtp);
 ========================== */
 router.post("/forgot-password", authLimiter, forgotPassword);
 router.post("/reset-password/:token", authLimiter, resetPassword);
+router.put("/reset-password/:token", authLimiter, resetPassword);
 
 /* ==========================
    RESUME UPLOAD
