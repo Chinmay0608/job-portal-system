@@ -2,7 +2,28 @@ const User = require("../models/user");
 const Job = require("../models/job");
 const sendEmail = require("../utils/sendEmail");
 const { calculateJobMatches } = require("./jobMatchService");
-const { resolveCompanyLogo } = require("../utils/companyLogoHelper");
+const companyLogoHelper = require("../utils/companyLogoHelper");
+const {
+  resolveCompanyLogo,
+  isEmailSafeLogoUrl,
+  getCompanyInitial,
+} = companyLogoHelper;
+
+const escapeHtmlAttr = (str) =>
+  String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+
+const renderCompanyAvatarCell = (company, logoUrl) => {
+  const safeLogoUrl = isEmailSafeLogoUrl(logoUrl) ? logoUrl.trim() : "";
+  if (safeLogoUrl) {
+    return `<img src="${escapeHtmlAttr(safeLogoUrl)}" alt="${escapeHtmlAttr(company || "Company")}" width="48" height="48" border="0" style="width: 48px; height: 48px; object-fit: contain; border-radius: 8px; border: 1px solid #ebd9c2; display: block; background-color: #ffffff;" />`;
+  }
+  const initial = getCompanyInitial(company);
+  return `<table width="48" height="48" cellpadding="0" cellspacing="0" border="0" role="presentation" style="width: 48px; height: 48px; border-radius: 8px; background-color: #fef3c7; border: 1px solid #fde68a; border-collapse: separate;"><tr><td width="48" height="48" align="center" valign="middle" style="width: 48px; height: 48px; line-height: 46px; vertical-align: middle; text-align: center; font-size: 20px; font-weight: 800; color: #92400e; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif;">${escapeHtmlAttr(initial)}</td></tr></table>`;
+};
 
 const MIN_MATCH_PERCENTAGE = 40; // only notify about reasonably relevant matches
 const MAX_JOBS_PER_EMAIL = 5;
@@ -24,15 +45,15 @@ const buildDigestHtml = (userName, jobs, recipientEmail = "", targetField = "Sof
 
   const jobRowsHtml = jobs
     .map((job, index) => {
-      const logoUrl = resolveCompanyLogo(job.company, job.companyLogo);
+      const logoUrl = Object.prototype.hasOwnProperty.call(job, "_resolvedEmailLogo")
+        ? job._resolvedEmailLogo
+        : resolveCompanyLogo(job.company, job.companyLogo);
       const isLast = index === jobs.length - 1;
       const borderStyle = isLast ? "" : "border-bottom: 1px solid #f1ece4;";
       const jobUrl = job.applyUrl || `${frontendUrl}/candidate-dashboard?jobId=${job._id || ""}`;
       const isRemote = Boolean(job.isRemote || (job.location && /remote/i.test(job.location)));
 
-      const logoCell = logoUrl
-        ? `<img src="${logoUrl}" alt="${job.company}" width="48" height="48" style="width: 48px; height: 48px; object-fit: contain; border-radius: 8px; border: 1px solid #ebd9c2; display: block; background-color: #ffffff;" />`
-        : `<table width="48" height="48" cellpadding="0" cellspacing="0" border="0" style="width: 48px; height: 48px; border-radius: 8px; background-color: #fef3c7; border: 1px solid #fde68a; text-align: center;"><tr><td align="center" style="font-size: 19px; font-weight: 800; color: #92400e; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">${(job.company || "S").slice(0, 1).toUpperCase()}</td></tr></table>`;
+      const logoCell = renderCompanyAvatarCell(job.company, logoUrl);
 
       return `
         <tr>
@@ -390,13 +411,36 @@ const runJobDigest = async () => {
       continue;
     }
 
+    // Hard pre-send gate: resolve & HTTP-verify every company logo (or guarantee capital-letter fallback)
+    const verifiedMatched = await companyLogoHelper.resolveEmailLogosForJobs(matched);
+    const allAvatarsReady =
+      verifiedMatched.length === matched.length &&
+      verifiedMatched.every((j) =>
+        Object.prototype.hasOwnProperty.call(j, "_resolvedEmailLogo"),
+      );
+    if (!allAvatarsReady) {
+      console.warn(
+        `[Job Digest] Aborting email to ${candidate.email} - company logos/fallbacks not fully resolved.`,
+      );
+      continue;
+    }
+
+    const verifiedCount = verifiedMatched.filter((j) => Boolean(j._resolvedEmailLogo)).length;
+    const fallbackCount = verifiedMatched.length - verifiedCount;
+    console.log(
+      `[Job Digest] Logo check for ${candidate.email}: ${verifiedCount}/${verifiedMatched.length} verified logo(s), ${fallbackCount} capital-letter fallback(s).`,
+    );
+
     const targetField = candidate.field || "Software Engineer";
-    const emailSubject = matched[0]?.title && matched[0]?.company
-      ? `${matched[0].title} at ${matched[0].company}`
+    const emailSubject = verifiedMatched[0]?.title && verifiedMatched[0]?.company
+      ? `${verifiedMatched[0].title} at ${verifiedMatched[0].company}`
       : `Job alert for ${targetField}`;
 
-    const html = buildDigestHtml(candidate.name, matched, candidate.email, targetField, candidate.skills || []);
-    await sendEmail(candidate.email, emailSubject, html);
+    const html = buildDigestHtml(candidate.name, verifiedMatched, candidate.email, targetField, candidate.skills || []);
+    const sent = await sendEmail(candidate.email, emailSubject, html);
+    if (!sent) {
+      continue;
+    }
 
     candidate.lastJobDigestSentAt = new Date();
     await candidate.save();

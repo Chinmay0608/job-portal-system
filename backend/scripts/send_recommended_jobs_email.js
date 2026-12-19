@@ -2,6 +2,7 @@ require("dotenv").config();
 const mongoose = require("mongoose");
 const sendEmail = require("../utils/sendEmail");
 const { buildDigestHtml } = require("../services/jobDigestService");
+const { resolveEmailLogosForJobs } = require("../utils/companyLogoHelper");
 
 async function sendKrishJobAlert() {
   const uri = process.env.MONGO_URI || process.env.MONGODB_URI;
@@ -51,10 +52,14 @@ async function sendKrishJobAlert() {
     }
   ];
 
+  const verifiedJobs = await resolveEmailLogosForJobs(formattedJobs);
+  const verifiedCount = verifiedJobs.filter((j) => Boolean(j._resolvedEmailLogo)).length;
+  console.log(`Logo check: ${verifiedCount}/${verifiedJobs.length} verified logo(s), ${verifiedJobs.length - verifiedCount} capital-letter fallback(s).`);
+
   const targetRole = user?.field || "Data Science & Analytics Specialist";
   const html = buildDigestHtml(
     user?.name || "Krish Vijayvargiya",
-    formattedJobs,
+    verifiedJobs,
     recipientEmail,
     targetRole
   );
