@@ -11,6 +11,8 @@ const {
   generateJobDescription,
   getFullJobDescription,
   getEnglishJobDescription,
+  getJobById,
+  radarIngestJobs,
   aiCareerCoach,
   getAllJobs,
   getRecruiterJobs,
@@ -110,6 +112,7 @@ router.post(
 router.get("/admin/all", protect, authorizeRoles("recruiter"), getJobsAdmin);
 router.post("/sync", protect, authorizeRoles("recruiter"), triggerManualSync);
 router.post("/internal-sync", triggerScheduledSync);
+router.post("/radar-ingest", radarIngestJobs);
 router.get("/sync/status", protect, authorizeRoles("recruiter"), getSyncStatus);
 
 /* ==========================
@@ -159,5 +162,8 @@ router.delete(
   authorizeRoles("recruiter"),
   deleteJob,
 );
+
+// Must stay after all static GET routes so paths like /my-jobs or /recommended are never shadowed
+router.get("/:id", optionalAuth, getJobById);
 
 module.exports = router;

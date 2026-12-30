@@ -1,3 +1,5 @@
+const crypto = require("crypto");
+const mongoose = require("mongoose");
 const Job = require("../models/job");
 const User = require("../models/user");
 const Application = require("../models/Application"); // FIX I-03: Correct casing (Linux FS is case-sensitive)
@@ -1383,12 +1385,223 @@ const getEnglishJobDescription = asyncHandler(async (req, res) => {
   res.status(200).json({ description, isTranslated: description !== job.description });
 });
 
+const SAFE_EXTERNAL_URL_RE = /^https?:\/\/[^\s"'<>]+$/i;
+const SAFE_MAILTO_RE = /^mailto:[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}(?:\?[^\s"'<>]*)?$/i;
+
+function isSafeApplyUrl(value) {
+  const url = String(value || "").trim();
+  if (!url || url.length > 4096) return false;
+  return SAFE_EXTERNAL_URL_RE.test(url) || SAFE_MAILTO_RE.test(url);
+}
+
+function mapRadarExperienceRequired(exp) {
+  const norm = String(exp || "").trim().toLowerCase();
+  if (!norm) return "Not Specified";
+  if (norm === "entry" || norm.includes("fresher") || norm.includes("entry")) return "Entry-level / Fresher";
+  if (norm === "mid" || norm.includes("mid")) return "Mid-level";
+  if (norm.includes("senior")) return "Senior";
+  if (norm.includes("lead")) return "Lead";
+  return "Not Specified";
+}
+
+function hasValidSyncSecret(provided) {
+  const expected = String(process.env.SYNC_SECRET_KEY || "");
+  const incoming = String(provided || "");
+  if (!expected || !incoming) return false;
+  const expectedBuf = Buffer.from(expected, "utf8");
+  const incomingBuf = Buffer.from(incoming, "utf8");
+  if (expectedBuf.length !== incomingBuf.length) return false;
+  return crypto.timingSafeEqual(expectedBuf, incomingBuf);
+}
+
+/* ==========================
+   INTERNAL: RADAR INGEST JOBS
+========================== */
+const radarIngestJobs = asyncHandler(async (req, res) => {
+  if (!hasValidSyncSecret(req.headers["x-sync-secret"])) {
+    return res.status(401).json({
+      success: false,
+      message: "Unauthorized: Invalid or missing x-sync-secret header.",
+    });
+  }
+
+  const incoming = Array.isArray(req.body?.jobs) ? req.body.jobs : [];
+  if (incoming.length === 0) {
+    return res.status(200).json({ success: true, upserted: 0, modified: 0, skipped: 0 });
+  }
+  if (incoming.length > 200) {
+    return res.status(400).json({
+      success: false,
+      message: "Batch limit exceeded (max 200 jobs per request).",
+    });
+  }
+
+  const now = new Date();
+  const defaultExpiry = new Date(now.getTime() + 45 * 24 * 60 * 60 * 1000);
+  const bulkOps = [];
+  let skipped = 0;
+
+  for (const item of incoming) {
+    if (!item || typeof item !== "object") {
+      skipped += 1;
+      continue;
+    }
+    const rawId = String(item.externalId || item._id || item.id || "").trim();
+    const title = String(item.title || "").trim();
+    const company = String(item.company || "").trim();
+    const applyUrl = String(item.applyUrl || item.apply_url || "").trim();
+    if (!rawId || !title || !company || !isSafeApplyUrl(applyUrl)) {
+      skipped += 1;
+      continue;
+    }
+
+    const externalId = rawId.startsWith("radar_") ? rawId : `radar_${rawId}`;
+    const location = String(item.location || "India").trim() || "India";
+    const skillsRequired = Array.isArray(item.skillsRequired)
+      ? item.skillsRequired.map((s) => String(s).trim()).filter(Boolean).slice(0, 20)
+      : Array.isArray(item.skills)
+        ? item.skills.map((s) => String(s).trim()).filter(Boolean).slice(0, 20)
+        : [];
+    const niches = Array.isArray(item.niches)
+      ? item.niches.map((n) => String(n).trim()).filter(Boolean).slice(0, 10)
+      : [];
+    const isRemote = Boolean(item.isRemote ?? item.is_remote);
+    const roleKind = String(item.roleKind || item.role_kind || "").toLowerCase();
+    const employmentType = String(
+      item.employmentType || (roleKind === "intern" ? "Internship" : "Full-time"),
+    ).trim();
+    const summaryText = String(item.description || item.short_summary || "").trim();
+    const description =
+      summaryText.length >= 15
+        ? summaryText
+        : `${title} opening at ${company} (${location}).${
+            skillsRequired.length ? ` Skills: ${skillsRequired.join(", ")}.` : ""
+          }`;
+    const role = String(item.role || niches[0] || (roleKind === "intern" ? "Internship" : title)).trim();
+    const experienceRequired = mapRadarExperienceRequired(item.experienceRequired || item.experience_level);
+
+    let applicationDeadline = null;
+    if (item.applicationDeadline || item.application_deadline) {
+      const parsedDeadline = new Date(item.applicationDeadline || item.application_deadline);
+      if (!Number.isNaN(parsedDeadline.getTime())) {
+        applicationDeadline = parsedDeadline;
+      }
+    }
+
+    let expiresAt = defaultExpiry;
+    if (item.expiresAt || item.expires_at) {
+      const parsedExpiry = new Date(item.expiresAt || item.expires_at);
+      if (!Number.isNaN(parsedExpiry.getTime())) {
+        expiresAt = parsedExpiry;
+      }
+    }
+
+    let domain = "Software Engineering";
+    try {
+      const classified = classifyJob({ title, description, skillsRequired });
+      if (classified?.domain) domain = classified.domain;
+    } catch {
+      // Keep default domain when classifier returns fallback
+    }
+
+    const keywords = [...new Set([company, role, ...skillsRequired, ...niches].filter(Boolean))].slice(0, 30);
+
+    bulkOps.push({
+      updateOne: {
+        filter: { source: "job-radar", externalId },
+        update: {
+          $set: {
+            title,
+            role,
+            company,
+            location,
+            salary: String(item.salary || "Competitive"),
+            applyUrl,
+            isExternal: true,
+            isActive: item.isActive !== false,
+            companyLogo: resolveCompanyLogo(company, applyUrl),
+            description,
+            skillsRequired,
+            experienceRequired,
+            source: "job-radar",
+            externalId,
+            employmentType,
+            workplaceType: isRemote ? "Remote" : "On-site",
+            isRemote,
+            keywords,
+            domain,
+            applicationDeadline,
+            expiresAt,
+            providerMetadata: {
+              provider: String(item.provider || "radar"),
+              branchGroup: String(item.branch_group || item.branchGroup || ""),
+              niches,
+              minYoe: item.min_yoe ?? null,
+              maxYoe: item.max_yoe ?? null,
+            },
+          },
+        },
+        upsert: true,
+      },
+    });
+  }
+
+  let upserted = 0;
+  let modified = 0;
+  if (bulkOps.length > 0) {
+    const result = await Job.bulkWrite(bulkOps, { ordered: false });
+    upserted = result.upsertedCount || 0;
+    modified = result.modifiedCount || 0;
+    try {
+      if (typeof clearCache === "function") clearCache("/api/jobs");
+    } catch {
+      // Cache clear is best-effort
+    }
+  }
+
+  res.status(200).json({
+    success: true,
+    upserted,
+    modified,
+    skipped,
+  });
+});
+
+/* ==========================
+   PUBLIC: GET SINGLE JOB BY ID OR EXTERNAL ID
+========================== */
+const getJobById = asyncHandler(async (req, res) => {
+  const rawId = String(req.params.id || "").trim();
+  if (!rawId) {
+    res.status(400);
+    throw new Error("Job identifier is required");
+  }
+
+  const activeFilter = getBaseActiveJobQuery();
+  let job = null;
+  if (mongoose.Types.ObjectId.isValid(rawId)) {
+    job = await Job.findOne({ _id: rawId, ...activeFilter }).lean();
+  }
+  if (!job && /^[a-zA-Z0-9_.-]{3,100}$/.test(rawId)) {
+    job = await Job.findOne({ externalId: rawId, ...activeFilter }).lean();
+  }
+
+  if (!job) {
+    res.status(404);
+    throw new Error("Job not found");
+  }
+
+  res.status(200).json({ success: true, job });
+});
+
 module.exports = {
   getJobsAdmin,
   createJob,
   generateJobDescription,
   getFullJobDescription,
   getEnglishJobDescription,
+  getJobById,
+  radarIngestJobs,
   aiCareerCoach,
   getAllJobs,
   getRecruiterJobs,

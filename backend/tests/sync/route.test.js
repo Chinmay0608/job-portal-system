@@ -37,6 +37,8 @@ jest.mock("../../controllers/jobController", () => ({
   semanticSearchJobs: jest.fn(),
   triggerScheduledSync: jest.fn(),
   getPublicStats: jest.fn(),
+  radarIngestJobs: jest.fn(),
+  getJobById: jest.fn(),
 }));
 
 const app = express();
