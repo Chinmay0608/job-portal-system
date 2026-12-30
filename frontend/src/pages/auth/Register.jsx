@@ -86,8 +86,10 @@ function Register() {
     }));
   };
 
+  const redirectDestination = new URLSearchParams(location.search).get("redirect") || location.state?.redirectAfterLogin || "";
+
   const redirectUser = (user) => {
-    const destination = new URLSearchParams(location.search).get("redirect") || location.state?.redirectAfterLogin;
+    const destination = redirectDestination;
     if (user?.role === "candidate" && destination?.startsWith("/candidate-dashboard")) navigate(destination);
     else if (user?.role === "candidate") navigate("/candidate-dashboard");
     else navigate("/recruiter-dashboard");
@@ -102,7 +104,9 @@ function Register() {
         const user = result.user;
         const idToken = await user.getIdToken();
         const pendingRole = sessionStorage.getItem("pending_google_role") || formData.role;
+        const pendingRedirect = sessionStorage.getItem("pending_google_redirect");
         sessionStorage.removeItem("pending_google_role");
+        sessionStorage.removeItem("pending_google_redirect");
 
         const baseUrl = getApiBaseUrl();
         const response = await fetch(`${baseUrl}/api/auth/google-login`, {
@@ -119,7 +123,11 @@ function Register() {
         if (!response.ok) throw new Error(data.message || "Google Authentication Failed");
         setStoredUser(data.user, data.token);
         toast.success("Account initialized with Google successfully");
-        redirectUser(data.user);
+        if (pendingRedirect && pendingRedirect.startsWith("/candidate-dashboard")) {
+          navigate(pendingRedirect, { replace: true });
+        } else {
+          redirectUser(data.user);
+        }
       })
       .catch((error) => {
         if (isCancelled) return;
@@ -164,6 +172,7 @@ function Register() {
         console.warn("Popup blocked by browser. Attempting redirect fallback...");
         toast.loading("Popup blocked by browser. Redirecting to Google Sign-In...", { id: "google-signup-toast", duration: 5000 });
         sessionStorage.setItem("pending_google_role", formData.role);
+        sessionStorage.setItem("pending_google_redirect", redirectDestination || "");
         try {
           await signInWithRedirect(auth, provider);
           return;
@@ -339,7 +348,7 @@ function Register() {
             <button type="submit" className="signup-submit" disabled={loading}>
               {loading ? "Creating Account..." : "Create Account →"}
             </button>
-            <p className="signup-footer">Already have an account? <a href="/login" onClick={(event) => { event.preventDefault(); navigate("/login"); }}>Sign in</a></p>
+            <p className="signup-footer">Already have an account? <a href={redirectDestination ? `/login?redirect=${encodeURIComponent(redirectDestination)}` : "/login"} onClick={(event) => { event.preventDefault(); navigate(redirectDestination ? `/login?redirect=${encodeURIComponent(redirectDestination)}` : "/login", { state: { redirectAfterLogin: redirectDestination } }); }}>Sign in</a></p>
           </form>
         </section>
 

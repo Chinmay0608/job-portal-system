@@ -7,7 +7,8 @@ import ExperienceSelect from "../../Components/ExperienceSelect";
 import OnboardingWizard from "../../Components/OnboardingWizard";
 import { getCountryCurrency, getSalaryOptions } from "../../utils/countryCurrency";
 import { formatSalary } from "../../utils/salary";
-import { getJobs, applyJob, applyExternal, getMyApplications, toggleSaveJob, getRecommendedJobs, hideJob, getUserProfile, getFullJobDescriptionAPI, getEnglishJobDescriptionAPI } from "../../Services/jobService";
+import { getJobs, getJobById, applyJob, applyExternal, getMyApplications, toggleSaveJob, getRecommendedJobs, hideJob, getUserProfile, getFullJobDescriptionAPI, getEnglishJobDescriptionAPI } from "../../Services/jobService";
+import { getEffectiveApplyHref } from "../../utils/applyUrlHelper";
 import { CANDIDATE_WELCOME_DISMISSED_KEY, setStoredUser, getApiBaseUrl } from "../../Services/authUtils";
 import debounce from "lodash.debounce";
 import toast from "react-hot-toast";
@@ -710,7 +711,9 @@ function CandidateDashboard() {
 
   const location = useLocation();
   const navigate = useNavigate();
-  const isJobsView = new URLSearchParams(location.search).get("tab") === "jobs";
+  const isJobsView =
+    new URLSearchParams(location.search).get("tab") === "jobs" ||
+    Boolean(new URLSearchParams(location.search).get("jobId"));
   const selectedCategoryLabel = JOB_CATEGORY_LABELS[selectedCategory] || "";
   const clearCategoryFilter = () => {
     setSelectedCategory("");
@@ -803,7 +806,25 @@ function CandidateDashboard() {
       setCurrentPage(response?.currentPage || 1);
 
       const requestedJobId = new URLSearchParams(location.search).get("jobId");
-      const requestedJob = requestedJobId && uniqueJobs.find((job) => job._id === requestedJobId);
+      let requestedJob =
+        requestedJobId &&
+        uniqueJobs.find((job) => job._id === requestedJobId || job.externalId === requestedJobId);
+
+      if (!requestedJob && requestedJobId) {
+        try {
+          const singleRes = await getJobById(requestedJobId);
+          if (singleRes?.job) {
+            requestedJob = singleRes.job;
+            setJobs((prev) => [
+              requestedJob,
+              ...prev.filter((job) => job._id !== requestedJob._id),
+            ]);
+          }
+        } catch (singleErr) {
+          console.warn("Deep-linked job lookup failed:", singleErr?.message || singleErr);
+        }
+      }
+
       if (requestedJob) handleJobSelect(requestedJob);
       else setSelectedJob(null);
     } catch (error) {
@@ -1178,10 +1199,9 @@ function CandidateDashboard() {
       sessionStorage.setItem(PENDING_EXTERNAL_APPLICATION_KEY, JSON.stringify(pending));
       pendingExternalApplyRef.current = pending;
       externalSiteLeftRef.current = false;
-      if (/^mailto:/i.test(selectedJob.applyUrl || "")) {
-        window.location.href = selectedJob.applyUrl;
-      } else {
-        window.open(selectedJob.applyUrl, "_blank", "noopener,noreferrer");
+      const targetHref = getEffectiveApplyHref(selectedJob.applyUrl, selectedJob);
+      if (targetHref) {
+        window.open(targetHref, "_blank", "noopener,noreferrer");
       }
       return;
     }
@@ -2892,7 +2912,7 @@ function CandidateDashboard() {
                                 <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-slate-700">
                                   <p className="m-0">We couldn’t retrieve a matching description from the job source, so this unverified referral text is hidden.</p>
                                   {selectedJob.applyUrl && (
-                                    <a href={selectedJob.applyUrl} target="_blank" rel="noopener noreferrer" className="mt-2 inline-flex font-semibold text-brand-700 hover:underline">
+                                    <a href={getEffectiveApplyHref(selectedJob.applyUrl, selectedJob)} target="_blank" rel="noopener noreferrer" className="mt-2 inline-flex font-semibold text-brand-700 hover:underline">
                                       Open the original job source
                                     </a>
                                   )}

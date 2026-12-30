@@ -38,6 +38,7 @@ api.interceptors.response.use(
 
 // JOB MODULES
 export const getJobs = async (params = {}) => (await api.get("/api/jobs", { params })).data;
+export const getJobById = async (jobId) => (await api.get(`/api/jobs/${encodeURIComponent(jobId)}`)).data;
 export const applyJob = async (formData) => (await api.post("/api/applications/apply", formData)).data;
 export const applyExternal = async (jobId) => (await api.post("/api/applications/apply-external", { jobId })).data;
 export const createJob = async (jobData) => (await api.post("/api/jobs/create", jobData)).data;

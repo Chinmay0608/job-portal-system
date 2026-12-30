@@ -303,7 +303,7 @@ function Login() {
             {loading ? "Logging in..." : "Sign In"}
           </button>
 
-          <p className="signup-footer">Not registered? <a href="/register" onClick={(event) => { event.preventDefault(); navigate("/register", { state: { role: loginRole } }); }}>Sign up</a></p>
+          <p className="signup-footer">Not registered? <a href={redirectDestination ? `/register?redirect=${encodeURIComponent(redirectDestination)}` : "/register"} onClick={(event) => { event.preventDefault(); navigate(redirectDestination ? `/register?redirect=${encodeURIComponent(redirectDestination)}` : "/register", { state: { role: redirectDestination ? "candidate" : loginRole, redirectAfterLogin: redirectDestination } }); }}>Sign up</a></p>
         </form>
         </section>
 
